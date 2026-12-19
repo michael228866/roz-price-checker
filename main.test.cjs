@@ -260,7 +260,8 @@ test("scanning waits out the cooldown after a challenge and stop cancels it", as
   const source = `${fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8")}
     globalThis.setChallengeForTest = (value) => { lastChallengeAt = value; };
     globalThis.startLoopForTest = startScanLoop;
-    globalThis.stopForTest = stopScanning;`;
+    globalThis.stopForTest = stopScanning;
+    globalThis.pauseStatusForTest = pauseStatus;`;
   const context = {
     require: (name) => name === "electron" ? {
       app: { requestSingleInstanceLock: () => true,
@@ -274,6 +275,8 @@ test("scanning waits out the cooldown after a challenge and stop cancels it", as
     clearInterval() {}
   };
   vm.runInNewContext(source, context);
+  assert.equal(context.pauseStatusForTest("請先在查詢頁登入並完成網站驗證。"), "AUTH_REQUIRED");
+  assert.equal(context.pauseStatusForTest("查詢頁要求圖形驗證，請由使用者完成。"), "CHALLENGE_REQUIRED");
   context.setChallengeForTest(Date.now());
   context.startLoopForTest(600000);
   assert.equal(timeouts.length, 1);

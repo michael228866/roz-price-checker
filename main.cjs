@@ -446,7 +446,7 @@ async function scan(resumeState = null) {
       if (scanTimer) clearInterval(scanTimer);
       scanTimer = null;
       pausedScan = progress;
-      const status = /請先登入/.test(error.message) ? "AUTH_REQUIRED" : "CHALLENGE_REQUIRED";
+      const status = pauseStatus(error.message);
       progress.pauseReason = status;
       if (status === "CHALLENGE_REQUIRED") progress.challengeAt = lastChallengeAt = Date.now();
       saveCheckpoint(progress);
@@ -512,6 +512,11 @@ function stopScanning() {
   if (cooldownTimer) clearTimeout(cooldownTimer);
   cooldownTimer = null;
   appWindow?.webContents.send("scan-state", "stopped");
+}
+
+// shop_scanner reports a missing login as「請先在查詢頁登入…」; it must not start the challenge cooldown.
+function pauseStatus(message) {
+  return /請先(在查詢頁)?登入/.test(message) ? "AUTH_REQUIRED" : "CHALLENGE_REQUIRED";
 }
 
 function runScan(resumeState = null) {
