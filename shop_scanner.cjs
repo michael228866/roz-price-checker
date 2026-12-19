@@ -5,6 +5,16 @@ const { captureShopResponse, captureShopLocation, enrichVisibleRows,
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Injected into the page. Accepts any goPage(n) onclick/href format or a numbered link,
+// because the exact markup changed on the live site; the caller still verifies the page.
+const pageLinkScript = `const pageLink = (n) => Array.from(document.querySelectorAll(
+    '.pagination a, a[onclick*="goPage"], a[href*="goPage"]')).find((link) =>
+    ((link.getAttribute('onclick') || '') + (link.getAttribute('href') || ''))
+      .split(' ').join('').includes('goPage(' + n + ')') ||
+    (!!link.closest('.pagination') && link.textContent.trim() === String(n)));
+  const paginationHtml = () => ((document.querySelector('.pagination') ||
+    document.querySelector('[onclick*="goPage"]')?.parentElement)?.outerHTML || '').slice(0, 1500);`;
+
 async function challengeVisible(webContents) {
   return webContents.executeJavaScript(`(() => {
     const visible = (element) => !!element && getComputedStyle(element).display !== 'none' &&
@@ -21,7 +31,7 @@ async function challengeVisible(webContents) {
 
 async function scanKeywordPages(webContents, keyword, { isActive = () => true,
   wait = pause, targets = [], runId = 0, maxPages = 20,
-  onRequest = () => {},
+  onRequest = () => {}, onDiagnostic = () => {},
   captureSearch = captureShopResponse, captureLocation = captureShopLocation,
   enrichRows = enrichVisibleRows, rowsMatch = matchesVisible } = {}) {
   return collectPages(async (pageNumber) => {
@@ -84,15 +94,19 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
           if (input.value !== ${JSON.stringify(keyword)}) {
             return { error: '分頁關鍵字與原搜尋不符。' };
           }
+          ${pageLinkScript}
           const current = Number(document.querySelector('.pagination li.active a')?.textContent);
-          const next = Array.from(document.querySelectorAll('.pagination a'))
-            .find((link) => link.getAttribute('onclick') === 'javascript:goPage(' + page + ')');
-          if (current !== page - 1 || !next) return { paginationUnavailable: true };
+          const next = pageLink(page);
+          if (current !== page - 1 || !next) {
+            return { paginationUnavailable: true, current, paginationHtml: paginationHtml() };
+          }
           next.click();
         }
         return { started: true };
       })()`);
       if (started?.paginationUnavailable) {
+        onDiagnostic({ page: pageNumber, reason: "NEXT_PAGE_NOT_CLICKABLE",
+          activePage: started.current, paginationHtml: started.paginationHtml });
         return { items: [], reportedCount: null, hasNext: null };
       }
       if (started?.error) throw new Error(started.error);
@@ -111,6 +125,7 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
         }
         const state = await webContents.executeJavaScript(`(() => {
           const page = ${pageNumber};
+          ${pageLinkScript}
           const rows = Array.from(document.querySelectorAll('#_tbody > tr'));
           const output = rows.filter(row => row.children.length >= 6)
             .map((row, rowIndex) => {
@@ -126,9 +141,8 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
           return { output,
             loading: rows.some(row => row.textContent.includes('請稍候')),
             activePage: Number(document.querySelector('.pagination li.active a')?.textContent),
-            hasNextControl: Array.from(document.querySelectorAll('.pagination a'))
-              .some(link => link.getAttribute('onclick') ===
-                'javascript:goPage(' + (page + 1) + ')'),
+            hasNextControl: !!pageLink(page + 1),
+            paginationHtml: pageLink(page + 1) ? null : paginationHtml(),
             serverId: document.querySelector('#div_svr')?.getAttribute('_val'),
             messageText: document.querySelector('.swal2-html-container, .swal2-content')
               ?.textContent?.trim() || '' };
@@ -205,6 +219,11 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
           } catch { target.location = null; }
         }
         const count = captured.response.reportedCount;
+        if (count !== null && count > pageNumber * 30 && !state.hasNextControl) {
+          onDiagnostic({ page: pageNumber, reason: "NEXT_PAGE_LINK_NOT_FOUND",
+            reportedCount: count, activePage: state.activePage,
+            paginationHtml: state.paginationHtml });
+        }
         return { items: visible, reportedCount: count,
           hasNext: count === null ? null : count > pageNumber * 30
             ? (state.hasNextControl ? true : null) : false,
@@ -220,4 +239,4 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
   }, { maxPages });
 }
 
-module.exports = { scanKeywordPages, challengeVisible };
+module.exports = { scanKeywordPages, challengeVisible, pageLinkScript };

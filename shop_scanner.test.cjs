@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const { scanKeywordPages } = require("./shop_scanner.cjs");
+const { scanKeywordPages, pageLinkScript } = require("./shop_scanner.cjs");
 
 function fixture(count = 31) {
   const pages = [Array.from({ length: Math.min(count, 30) }, (_, index) => ({
@@ -20,7 +20,7 @@ function fixture(count = 31) {
     if (script.includes("getClientRects")) return false;
     if (script.includes("return { started: true }")) {
       if (script.includes("const page = 2;")) {
-        assert.ok(script.includes("'javascript:goPage(' + page + ')'"));
+        assert.ok(script.includes("const next = pageLink(page);"));
       }
       current = script.includes("const page = 2;") ? 1 : 0;
       return { started: true };
@@ -190,4 +190,20 @@ test("a sold listing is not confirmed when its price or quantity changed", async
   });
   assert.equal(lookups, 0);
   assert.equal(target._confirmed, undefined);
+});
+
+test("next page link is found in old and changed pagination markup", () => {
+  const link = (attrs, text, inPagination = true) => ({ textContent: text,
+    getAttribute: (name) => attrs[name] ?? null, closest: () => inPagination });
+  const find = (links, page) => vm.runInNewContext(`${pageLinkScript}; pageLink(${page})`,
+    { document: { querySelectorAll: () => links, querySelector: () => null }, String });
+  const old = link({ onclick: "javascript:goPage(2)" }, "2");
+  assert.equal(find([old], 2), old);
+  const spaced = link({ onclick: "goPage( 2 );" }, "下一頁");
+  assert.equal(find([spaced], 2), spaced);
+  const href = link({ href: "javascript:goPage(3)" }, "»", false);
+  assert.equal(find([href], 3), href);
+  const numbered = link({}, "2");
+  assert.equal(find([numbered], 2), numbered);
+  assert.equal(find([link({ onclick: "goPage(12)" }, "12"), link({}, "2", false)], 2), undefined);
 });

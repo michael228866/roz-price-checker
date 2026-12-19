@@ -334,7 +334,9 @@ async function scan(resumeState = null) {
       appWindow?.webContents.send("market-status", marketStore.status());
       const page = await scanKeywordPages(shopWindow.webContents, keywords[index], {
         isActive: () => generation === scanGeneration,
-        runId: progress.runId, onRequest, maxPages
+        runId: progress.runId, onRequest, maxPages,
+        onDiagnostic: (details) => logEvent("PAGINATION_UNVERIFIED",
+          { runId: progress.runId, keyword: keywords[index], ...details })
       });
       if (generation !== scanGeneration) return;
       marketStore.recordKeywordPages(progress.runId, keywords[index], page);
