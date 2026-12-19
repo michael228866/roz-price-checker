@@ -261,7 +261,8 @@ test("scanning waits out the cooldown after a challenge and stop cancels it", as
     globalThis.setChallengeForTest = (value) => { lastChallengeAt = value; };
     globalThis.startLoopForTest = startScanLoop;
     globalThis.stopForTest = stopScanning;
-    globalThis.pauseStatusForTest = pauseStatus;`;
+    globalThis.pauseStatusForTest = pauseStatus;
+    globalThis.recordChallengeForTest = recordChallenge;`;
   const context = {
     require: (name) => name === "electron" ? {
       app: { requestSingleInstanceLock: () => true,
@@ -284,6 +285,10 @@ test("scanning waits out the cooldown after a challenge and stop cancels it", as
   assert.equal(intervals, 0);
   context.stopForTest();
   assert.ok(cleared.includes("cooldown"));
+  context.recordChallengeForTest();
+  context.stopForTest();
+  const saved = Number(fs.readFileSync(path.join(directory, "last-challenge.txt"), "utf8"));
+  assert.ok(Date.now() - saved < 5000, "Stop must not erase the last challenge time");
   context.setChallengeForTest(Date.now() - 31 * 60000);
   await context.startLoopForTest(600000);
   assert.equal(timeouts.length, 1);

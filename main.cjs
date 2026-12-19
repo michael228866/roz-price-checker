@@ -76,6 +76,17 @@ function saveCheckpoint(progress) {
   fs.renameSync(temporary, checkpointPath());
 }
 
+// Kept apart from the checkpoint: Stop clears the checkpoint but must not end the cooldown.
+function challengePath() {
+  return path.join(app.getPath("userData"), "last-challenge.txt");
+}
+
+function recordChallenge() {
+  lastChallengeAt = Date.now();
+  try { fs.writeFileSync(challengePath(), String(lastChallengeAt)); }
+  catch { /* The in-memory cooldown still applies for this session. */ }
+}
+
 function clearCheckpoint() {
   fs.rmSync(checkpointPath(), { force: true });
 }
@@ -450,7 +461,7 @@ async function scan(resumeState = null) {
       pausedScan = progress;
       const status = pauseStatus(error.message);
       progress.pauseReason = status;
-      if (status === "CHALLENGE_REQUIRED") progress.challengeAt = lastChallengeAt = Date.now();
+      if (status === "CHALLENGE_REQUIRED") recordChallenge();
       saveCheckpoint(progress);
       marketStore.finishRun(progress.runId, status, {
         attempted: progress.nextIndex, succeeded: progress.pageStatuses
@@ -687,7 +698,8 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
   logStartup("STORE_READY");
   discordWebhook = loadWebhook();
   pausedScan = loadCheckpoint();
-  lastChallengeAt = Number(pausedScan?.challengeAt) || 0;
+  try { lastChallengeAt = Number(fs.readFileSync(challengePath(), "utf8")) || 0; }
+  catch { lastChallengeAt = 0; }
   if (marketStore.db) {
     const configuredFreshness = Number(process.env.ROZ_FRESHNESS_MINUTES || 15);
     localServer = createLocalServer(new MarketRepository(marketStore,
