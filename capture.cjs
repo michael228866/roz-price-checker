@@ -1,9 +1,13 @@
 const { SERVER_ID, parseResponse } = require("./market.cjs");
 const { parseShopLocation } = require("./shop_location.cjs");
 
+// The site's name cell is a nested table, so its text joins「+7」, grade and cards without
+// spaces, while displayName() joins them with spaces. Compare names without whitespace.
+const nameKey = (value) => String(value ?? "").replace(/\s+/g, "");
+
 function sameListing(row, item) {
   const identity = (row.ssi ?? null) === (item.ssi ?? null);
-  return identity && row.itemName === (item.displayName ?? item.itemName) &&
+  return identity && nameKey(row.itemName) === nameKey(item.displayName ?? item.itemName) &&
     row.shop === item.shop && row.price === item.price &&
     row.quantity === item.quantity;
 }
@@ -118,12 +122,12 @@ function matchesVisible(rows, parsed) {
   if (!parsed || parsed.errors.length || rows.length !== parsed.items.length) return false;
   const counts = new Map();
   for (const item of parsed.items) {
-    const key = JSON.stringify([item.shop, item.displayName ?? item.itemName,
+    const key = JSON.stringify([item.shop, nameKey(item.displayName ?? item.itemName),
       item.ssi, item.price, item.quantity]);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   for (const row of rows) {
-    const key = JSON.stringify([row.shop, row.itemName, row.ssi,
+    const key = JSON.stringify([row.shop, nameKey(row.itemName), row.ssi,
       row.price, row.quantity]);
     if (!counts.get(key)) return false;
     counts.set(key, counts.get(key) - 1);
@@ -205,4 +209,5 @@ async function captureShopLocation(webContents, listing, clickShop) {
   }
 }
 
-module.exports = { captureShopResponse, captureShopLocation, enrichVisibleRows, matchesVisible };
+module.exports = { captureShopResponse, captureShopLocation, enrichVisibleRows, matchesVisible,
+  nameKey };

@@ -1,7 +1,7 @@
 const { SERVER_ID, listingKey } = require("./market.cjs");
 const { collectPages } = require("./paginator.cjs");
 const { captureShopResponse, captureShopLocation, enrichVisibleRows,
-  matchesVisible } = require("./capture.cjs");
+  matchesVisible, nameKey } = require("./capture.cjs");
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -137,7 +137,7 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
           const expected = captured.response?.items ?? [];
           const actual = state.output;
           const key = (row) => JSON.stringify([row.shop,
-            row.displayName ?? row.itemName, row.ssi, row.price, row.quantity]);
+            nameKey(row.displayName ?? row.itemName), row.ssi, row.price, row.quantity]);
           const remaining = new Map();
           for (const row of expected) remaining.set(key(row), (remaining.get(key(row)) ?? 0) + 1);
           const firstDifferent = actual.find((row) => {

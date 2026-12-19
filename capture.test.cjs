@@ -146,4 +146,8 @@ test("official decorated item names and trimmed shop names match the visible tab
   assert.equal(enrichVisibleRows(rows, parsed)[0].specification,
     parsed.items[0].specification);
   assert.equal(matchesVisible([{ ...rows[0], ssi: "43" }], parsed), false);
+  // The live site renders the name cell as a nested table: its text has no spaces.
+  const joined = [{ ...rows[0], itemName: "+7C階SwordCardSTR+1" }];
+  assert.equal(matchesVisible(joined, parsed), true);
+  assert.equal(enrichVisibleRows(joined, parsed)[0].specification, parsed.items[0].specification);
 });
