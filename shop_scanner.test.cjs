@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const vm = require("node:vm");
 const { scanKeywordPages } = require("./shop_scanner.cjs");
 
 function fixture(count = 31) {
@@ -50,6 +51,62 @@ test("normal UI scanner collects page two and accepts identical settled DOM", as
   assert.equal(result.status, "COMPLETE");
 });
 
+test("nested item-name table does not shift price and quantity columns", async () => {
+  const makeCell = (text) => ({ textContent: text });
+  const nested = [makeCell(""), makeCell(""), makeCell("新星冠冕")];
+  const cells = [makeCell("新星 03"), makeCell("新星冠冕"), makeCell(""),
+    makeCell("4,388,888 Z"), makeCell("1"), makeCell("販售")];
+  const row = {
+    children: cells, textContent: "新星 03 新星冠冕 4,388,888 Z 1 販售",
+    querySelector: () => ({ getAttribute: () => "SSI-1" }),
+    querySelectorAll: () => [...cells, ...nested]
+  };
+  const document = {
+    querySelectorAll: (selector) => selector === "#_tbody > tr" ? [row]
+      : selector === "#_tbody tr" ? [row, { querySelectorAll: () => nested }] : [],
+    querySelector: (selector) => selector === "#div_svr"
+      ? { getAttribute: () => "529" } : null
+  };
+  const webContents = { executeJavaScript: async (script) => {
+    if (script.includes("getClientRects")) return false;
+    if (script.includes("return { started: true }")) return { started: true };
+    return vm.runInNewContext(script, { document });
+  } };
+  const response = { errors: [], reportedCount: 1, items: [{
+    shop: "新星 03", itemName: "新星冠冕", displayName: "新星冠冕",
+    ssi: "SSI-1", price: 4388888, quantity: 1
+  }] };
+  const result = await scanKeywordPages(webContents, "新星", {
+    wait: async () => {}, captureSearch: async () => ({
+      arm() {}, close() {}, peek: () => ({ status: "ready", response })
+    })
+  });
+  assert.equal(result.status, "COMPLETE");
+  assert.equal(result.items[0].price, 4388888);
+  assert.equal(result.items[0].quantity, 1);
+});
+
+test("mismatched response retains the first differing listing for diagnosis", async () => {
+  const setup = fixture(1);
+  const original = setup.webContents.executeJavaScript;
+  setup.webContents.executeJavaScript = async (script) => {
+    const result = await original(script);
+    if (script.includes("const rows =")) result.output =
+      [{ ...result.output[0], itemName: "Changed" }];
+    return result;
+  };
+  await assert.rejects(scanKeywordPages(setup.webContents, "Stone", {
+    captureSearch: setup.captureSearch, wait: async () => {},
+    rowsMatch: () => false
+  }), (error) => {
+    assert.match(error.message, /搜尋回應與畫面資料不一致/);
+    assert.equal(error.mismatch.visibleRows, 1);
+    assert.equal(error.mismatch.firstVisibleDifference.itemName, "Changed");
+    assert.equal(error.mismatch.firstUnmatchedResponse.itemName, "Stone");
+    return true;
+  });
+});
+
 test("visible verification pauses before sending a search", async () => {
   const setup = fixture(1);
   let captures = 0;
@@ -61,6 +118,27 @@ test("visible verification pauses before sending a search", async () => {
     captureSearch: async () => { captures += 1; }
   }), /圖形驗證/);
   assert.equal(captures, 0);
+});
+
+test("closing the query window during capture setup prevents a search click", async () => {
+  const setup = fixture(1);
+  let active = true;
+  let closed = false;
+  let clicked = false;
+  const original = setup.webContents.executeJavaScript;
+  setup.webContents.executeJavaScript = async (script) => {
+    if (script.includes("return { started: true }")) clicked = true;
+    return original(script);
+  };
+  await assert.rejects(scanKeywordPages(setup.webContents, "Stone", {
+    isActive: () => active,
+    captureSearch: async () => {
+      active = false;
+      return { arm() {}, close() { closed = true; } };
+    }
+  }), /SCAN_CANCELLED/);
+  assert.equal(clicked, false);
+  assert.equal(closed, true);
 });
 
 test("final candidate receives only coordinates from its exact current listing", async () => {

@@ -26,6 +26,9 @@
       <label for="keywords">追蹤關鍵字</label>
       <textarea id="keywords" rows="5" placeholder="一般關鍵字：新星&#10;搜尋 +7 道具：+7%道具名稱&#10;搜尋 +10 道具：+10%道具名稱"></textarea>
       <p class="field-hint">網站的 % 代表「任意個」字元，不是精煉等級專用語法。依查詢結果常見的「+精煉值 道具名稱」格式，可試 <code>+7%新星</code>；請確認結果名稱確實是 +7，避免把其他名稱也納入。</p>
+      <label for="exclude-keywords">排除關鍵字</label>
+      <textarea id="exclude-keywords" rows="2" placeholder="每行一個，例如：服飾"></textarea>
+      <p class="field-hint">自填、熱門關鍵字與商品索引中，完全相同的關鍵字都會略過。</p>
       <label class="checkbox-row" for="include-hot">
         <input id="include-hot" type="checkbox">
         <span>每次掃描自動加入查詢頁目前顯示的熱門關鍵字（最多查詢 20 個關鍵字）</span>
@@ -41,6 +44,10 @@
       <div class="threshold-row">
         <label for="interval">掃描間隔</label>
         <div class="percent-input"><input id="interval" type="number" min="5" max="120" value="10"><span>分鐘</span></div>
+      </div>
+      <div class="threshold-row">
+        <label for="max-pages">每個關鍵字最多</label>
+        <div class="percent-input"><input id="max-pages" type="number" min="1" max="20" value="20"><span>頁</span></div>
       </div>
       <label class="checkbox-row" for="include-catalog">
         <input id="include-catalog" type="checkbox">

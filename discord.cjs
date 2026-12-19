@@ -23,7 +23,7 @@ async function sendDiscord(url, alert, fetchImpl = fetch) {
       .map(([key, value]) => `${key}: ${value}`).join("、") || "無附加規格";
   } catch { /* Preserve notification when an older row has malformed metadata. */ }
   const body = {
-    content: `🚨 ROZ ${alert.confidence === "HIGH" && alert.sampleCount >= 5 ? "高信心低價" : "一般低價"}\n商品：${alert.itemName}\n規格：${specification}\n商店：${alert.shop}\n價格：${alert.price.toLocaleString()} Z\n參考價：${alert.referencePrice.toLocaleString()} Z\n低價比例：${(alert.price / alert.referencePrice * 100).toFixed(1)}%\n樣本數：${alert.sampleCount ?? 0}\n類型：${alert.type}\n可信度：${alert.confidence}\n觀測時間：${alert.observedAt ?? "未知"}\n來源：${alert.source ?? "GNJOY UI"}\n商店位置：${locationText}${navigation ? `\n導航指令：\n\`\`\`text\n${navigation}\n\`\`\`` : ""}\n${shopUrl}`,
+    content: `🚨 ROZ ${alert.confidence === "HIGH" && alert.sampleCount >= 5 ? "高信心低價" : "一般低價"}\n商品：${alert.itemName}\n規格：${specification}\n商店：${alert.shop}\n價格：${alert.price.toLocaleString()} Z\n參考價：${alert.referencePrice.toLocaleString()} Z\n低價比例：${(alert.price / alert.referencePrice * 100).toFixed(1)}%\n樣本數：${alert.sampleCount ?? 0}\n類型：${alert.type}\n可信度：${alert.confidence}\n觀測時間：${alert.observedAt ?? "未知"}\n來源：${alert.source ?? "GNJOY UI"}\n確認狀態：${alert.verificationStatus ?? "未確認"}\n商店位置：${locationText}${navigation ? `\n導航指令：\n\`\`\`text\n${navigation}\n\`\`\`` : ""}\n${shopUrl}`,
     allowed_mentions: { parse: [] }
   };
   const response = await fetchImpl(url, {

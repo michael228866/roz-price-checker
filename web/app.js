@@ -42,6 +42,9 @@ async function overview() {
   show($("#summary"), table(["項目", "狀態"], [
     ["Server ID", summary.serverId], ["已知商品", summary.knownItems],
     ["已存掛單", summary.listings], ["待送通知", summary.pendingAlerts],
+    ["座標待確認", summary.locationPendingAlerts],
+    ["發送結果不明", summary.uncertainAlerts], ["已發送", summary.sentAlerts],
+    ["低可信度待驗證", summary.verificationPendingAlerts],
     ["待確認候選", summary.watchlist],
     ["完整規格掛單", summary.completeSpecifications],
     ["最近觀測掛單", summary.recentObservations],
@@ -63,12 +66,18 @@ async function search(reset = false) {
   if (reset) { query = $("#query").value.trim(); cursor = null; $("#item-results").replaceChildren(); }
   const params = new URLSearchParams({ q: query, limit: "25", cursor: cursor ?? "0" });
   const data = await api("/api/items?" + params);
-  const rows = data.items.map((item) => [item.itemName, item.lowestPrice,
-    item.listingCount, item.specComplete ? "完整" : "規格不足",
+  const rows = data.items.map((item) => [item.itemName,
+    item.activeObservedLowestPrice, item.recentObservedLowestPrice,
+    item.historicalLowestAsk, item.referenceMedian, item.independentSellerCount,
+    item.latestObservedAt, item.latestVerifiedAt, item.source,
+    item.freshnessStatus, item.listingCount,
+    item.specComplete ? "完整" : "規格不足",
     button("查看掛單與歷史", () => selectItem(item.id))]);
   const existing = reset ? [] : Array.from($("#item-results").children);
   $("#item-results").replaceChildren(...existing,
-    table(["商品", "最低開價", "掛單數", "規格", "操作"], rows));
+    table(["商品", "有效觀測最低價", "最近觀測最低價", "歷史最低開價",
+      "參考中位價", "獨立賣家", "最近觀測", "最近完整觀測", "來源",
+      "新鮮度", "掛單數", "規格", "操作"], rows));
   cursor = data.nextCursor;
   $("#more-items").hidden = !cursor;
 }
@@ -103,8 +112,9 @@ async function history() {
     data.current.lowestAsk, data.current.independentSellers,
     data.baseline?.referenceMedian, data.historicalLowest
   ]]));
-  wrapper.append(table(["日期", "最低掛單開價", "樣本數"],
-    data.asks.map((row) => [row.day, row.lowestAsk, row.samples])));
+  wrapper.append(table(["日期", "最低掛單開價", "中位開價", "獨立賣家", "樣本數", "來源"],
+    data.asks.map((row) => [row.day, row.lowestAsk, row.medianAsk,
+      row.independentSellers, row.samples, row.sources.join(", ")])));
   const sales = document.createElement("p");
   sales.textContent = data.sales.length ? "可信成交紀錄 " + data.sales.length + " 天" : "暫無可信成交紀錄";
   wrapper.append(sales, table(["成交日期", "最低成交價格", "樣本數"],
@@ -113,7 +123,9 @@ async function history() {
 }
 
 async function alerts() {
-  const data = await api("/api/alerts");
+  const params = new URLSearchParams({ q: $("#alert-query").value.trim(),
+    status: $("#alert-status").value, order: $("#alert-order").value });
+  const data = await api("/api/alerts?" + params);
   const wrapper = document.createElement("div");
   wrapper.append(table(["警報 ID", "商品", "商店", "價格", "參考價", "低價比例", "信心", "二次確認", "座標", "Discord", "來源", "觀測時間", "建立時間", "更新時間"],
     data.items.map((alert) => [alert.key, alert.itemName, alert.shop, alert.price,
@@ -143,4 +155,7 @@ $("#search").addEventListener("submit", (event) => { event.preventDefault(); run
 $("#more-items").addEventListener("click", () => run(() => search()));
 $("#more-listings").addEventListener("click", () => run(() => loadListings()));
 $("#history-range").addEventListener("change", () => run(history));
+$("#alert-search").addEventListener("submit", (event) => {
+  event.preventDefault(); run(alerts);
+});
 run(overview);

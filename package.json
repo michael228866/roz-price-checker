@@ -6,7 +6,8 @@
   "main": "main.cjs",
   "scripts": {
     "start": "node launch.cjs",
-    "test": "node --test"
+    "test": "node --test",
+    "report:challenges": "node challenge_report.cjs"
   },
   "devDependencies": {
     "electron": "^44.7.0"

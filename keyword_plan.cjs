@@ -2,12 +2,14 @@ function unique(values) {
   return [...new Set(values.map((value) => String(value).trim()).filter(Boolean))];
 }
 
-function planKeywords({ manual = [], catalog = [], hot = [], cursor = 0,
+function planKeywords({ manual = [], catalog = [], hot = [], exclude = [], cursor = 0,
   limit = 20 } = {}) {
-  const watched = unique(manual);
-  const dueAll = unique(catalog);
+  const excluded = new Set(unique(exclude));
+  const allowed = (values) => unique(values).filter((name) => !excluded.has(name));
+  const watched = allowed(manual);
+  const dueAll = allowed(catalog);
   const due = dueAll.filter((name) => !watched.includes(name));
-  const popular = unique(hot).filter((name) => !watched.includes(name) && !due.includes(name));
+  const popular = allowed(hot).filter((name) => !watched.includes(name) && !due.includes(name));
   const catalogSlots = Math.min(4, due.length, limit);
   const hotSlots = Math.min(2, popular.length, Math.max(0, limit - catalogSlots));
   const manualSlots = Math.min(watched.length, limit - catalogSlots - hotSlots);

@@ -18,6 +18,9 @@ function createLocalServer(repository, { port = 0, webRoot = path.join(__dirname
       return;
     }
     if (request.method !== "GET") { response.writeHead(405).end(); return; }
+    if (typeof request.url !== "string" || request.url.length > 2048) {
+      response.writeHead(414).end(); return;
+    }
     let url;
     try { url = new URL(request.url, `http://${host}`); }
     catch { response.writeHead(400).end(); return; }

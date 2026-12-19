@@ -27,12 +27,16 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
   return collectPages(async (pageNumber) => {
     if (!isActive()) throw new Error("SCAN_CANCELLED");
     if (pageNumber > 1) await wait(3000);
+    if (!isActive()) throw new Error("SCAN_CANCELLED");
     if (await challengeVisible(webContents)) throw new Error("查詢頁要求圖形驗證，請由使用者完成。");
+    if (!isActive()) throw new Error("SCAN_CANCELLED");
     const capture = await captureSearch(webContents, keyword,
       (pageNumber - 1) * 30 + 1, onRequest);
     if (!capture) throw new Error("無法監聽官方查詢回應，已停止掃描。");
     try {
+      if (!isActive()) throw new Error("SCAN_CANCELLED");
       capture.arm();
+      let lastMismatch = null;
       const started = await webContents.executeJavaScript(`(() => {
         const page = ${pageNumber};
         const serverId = ${SERVER_ID};
@@ -107,10 +111,10 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
         }
         const state = await webContents.executeJavaScript(`(() => {
           const page = ${pageNumber};
-          const rows = Array.from(document.querySelectorAll('#_tbody tr'));
-          const output = rows.filter(row => row.querySelectorAll('td').length >= 6)
+          const rows = Array.from(document.querySelectorAll('#_tbody > tr'));
+          const output = rows.filter(row => row.children.length >= 6)
             .map((row, rowIndex) => {
-              const cells = Array.from(row.querySelectorAll('td'))
+              const cells = Array.from(row.children)
                 .map(cell => cell.textContent.trim());
               return { rowIndex,
                 ssi: row.querySelector('.shopName')?.getAttribute('SSI') || null,
@@ -129,6 +133,32 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
             messageText: document.querySelector('.swal2-html-container, .swal2-content')
               ?.textContent?.trim() || '' };
         })()`);
+        if (captured.status === "ready" && !captured.response?.rateLimited) {
+          const expected = captured.response?.items ?? [];
+          const actual = state.output;
+          const key = (row) => JSON.stringify([row.shop,
+            row.displayName ?? row.itemName, row.ssi, row.price, row.quantity]);
+          const remaining = new Map();
+          for (const row of expected) remaining.set(key(row), (remaining.get(key(row)) ?? 0) + 1);
+          const firstDifferent = actual.find((row) => {
+            const count = remaining.get(key(row)) ?? 0;
+            if (!count) return true;
+            remaining.set(key(row), count - 1);
+            return false;
+          });
+          const firstUnmatched = expected.find((row) => (remaining.get(key(row)) ?? 0) > 0);
+          lastMismatch = { visibleRows: actual.length, responseRows: expected.length,
+            activePage: state.activePage, loading: state.loading,
+            firstVisibleDifference: firstDifferent && {
+              shop: firstDifferent.shop, itemName: firstDifferent.itemName,
+              ssi: firstDifferent.ssi, price: firstDifferent.price,
+              quantity: firstDifferent.quantity },
+            firstUnmatchedResponse: firstUnmatched && {
+              shop: firstUnmatched.shop,
+              itemName: firstUnmatched.displayName ?? firstUnmatched.itemName,
+              ssi: firstUnmatched.ssi, price: firstUnmatched.price,
+              quantity: firstUnmatched.quantity } };
+        }
         if (state.messageText && /登入|驗證|驗證碼/.test(state.messageText)) {
           throw new Error(`網站要求處理：${state.messageText}`);
         }
@@ -159,9 +189,9 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
             target.location = await captureLocation(webContents,
               { ...row, serverId: SERVER_ID }, () => webContents.executeJavaScript(`(() => {
                 const target = ${JSON.stringify(request)};
-                const tr = document.querySelectorAll('#_tbody tr')[target.rowIndex];
+                const tr = document.querySelectorAll('#_tbody > tr')[target.rowIndex];
                 const shop = tr?.querySelector('.shopName');
-                const cells = tr ? Array.from(tr.querySelectorAll('td'))
+                const cells = tr ? Array.from(tr.children)
                   .map(td => td.textContent.trim()) : [];
                 if (!shop || shop.getAttribute('SSI') !== target.ssi ||
                     cells[0] !== target.shop || cells[1] !== target.itemName ||
@@ -181,9 +211,11 @@ async function scanKeywordPages(webContents, keyword, { isActive = () => true,
           countVerified: count !== null };
       }
       const captured = capture.peek();
-      throw new Error(`「${keyword}」第 ${pageNumber} 頁查詢逾時：` +
+      const error = new Error(`「${keyword}」第 ${pageNumber} 頁查詢逾時：` +
         (captured.status === "ready" ? "搜尋回應與畫面資料不一致" :
           "網站未完成這次查詢，請確認登入與驗證"));
+      if (captured.status === "ready") error.mismatch = lastMismatch;
+      throw error;
     } finally { capture.close(); }
   }, { maxPages });
 }

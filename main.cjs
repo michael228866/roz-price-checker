@@ -13,12 +13,18 @@ const { planKeywords } = require("./keyword_plan.cjs");
 const { MarketRepository } = require("./market_repository.cjs");
 const { createLocalServer } = require("./local_server.cjs");
 const { AuthorizedFileAdapter } = require("./source_import.cjs");
+const { SyncScheduler } = require("./sync_scheduler.cjs");
 
 const shopUrl = "https://event.gnjoy.com.tw/RoZ/RoZ_ShopSearch";
 const keywordDelayMs = 3000;
+// 10-15 log: resuming at full speed right after a challenge was challenged again within minutes.
+const challengeCooldownMs = 30 * 60 * 1000;
 let scanIntervalMs = 10 * 60 * 1000;
+let lastChallengeAt = 0;
+let cooldownTimer;
 let appWindow;
 let shopWindow;
+let quitting = false;
 let scanTimer;
 let scanInProgress = false;
 let scanGeneration = 0;
@@ -27,6 +33,8 @@ let watchedKeywords = [];
 let includeHotKeywords = false;
 let thresholdRatio = 0.15;
 let includeCatalog = false;
+let maxPages = 20;
+let excludedKeywords = [];
 let manualCursor = 0;
 let marketStore;
 let discordWebhook = null;
@@ -36,6 +44,7 @@ let importInProgress = false;
 let deliveryTimer;
 let localServer;
 let localUrl;
+const syncScheduler = new SyncScheduler();
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!hasSingleInstanceLock) app.quit();
@@ -125,6 +134,13 @@ function sendStatus(message, state = "info") {
   appWindow?.webContents.send("scan-status", { message, state });
 }
 
+function quitApp() {
+  if (quitting) return;
+  quitting = true;
+  stopScanning();
+  app.quit();
+}
+
 function createAppWindow() {
   logStartup("CREATE_WINDOW");
   appWindow = new BrowserWindow({
@@ -140,6 +156,10 @@ function createAppWindow() {
     }
   });
   appWindow.loadFile("index.html");
+  appWindow.on("closed", () => {
+    appWindow = null;
+    quitApp();
+  });
   logStartup("LOAD_FILE_REQUESTED");
   appWindow.webContents.on("did-fail-load", (_event, code, description) =>
     logStartup("DID_FAIL_LOAD", `${code} ${description}`));
@@ -178,10 +198,10 @@ function openShopWindow() {
     }
   });
   shopWindow.loadURL(shopUrl);
+  shopWindow.on("close", stopScanning);
   shopWindow.on("closed", () => {
     shopWindow = null;
-    stopScanning();
-    sendStatus("查詢頁已關閉，自動掃描已停止。");
+    quitApp();
   });
 }
 
@@ -223,7 +243,7 @@ async function getScanKeywords() {
 
   const catalog = includeCatalog ? marketStore.dueCatalog(20).map((item) => item.name) : [];
   const plan = planKeywords({ manual: watchedKeywords, catalog,
-    hot: hotKeywords, cursor: manualCursor });
+    hot: hotKeywords, exclude: excludedKeywords, cursor: manualCursor });
   if (!plan.keywords.length && !includeCatalog) throw new Error("請輸入關鍵字或匯入商品索引。");
   manualCursor = plan.nextCursor;
   return {
@@ -262,7 +282,8 @@ async function scan(resumeState = null) {
         nextIndex: 0, phase: "SCANNING", catalogDue: [],
         requestStats: { searches: 0, requests: 0 },
         ratio: thresholdRatio, intervalMs: scanIntervalMs,
-        config: { watchedKeywords, includeHotKeywords, includeCatalog },
+        config: { watchedKeywords, includeHotKeywords, includeCatalog, maxPages,
+          excludedKeywords },
         runId: marketStore.startRun() };
       saveCheckpoint(progress);
     }
@@ -270,6 +291,8 @@ async function scan(resumeState = null) {
       watchedKeywords = progress.config.watchedKeywords;
       includeHotKeywords = progress.config.includeHotKeywords;
       includeCatalog = progress.config.includeCatalog;
+      maxPages = progress.config.maxPages ?? 20;
+      excludedKeywords = progress.config.excludedKeywords ?? [];
     }
     await waitForShopReady();
     if (generation !== scanGeneration) return;
@@ -311,7 +334,7 @@ async function scan(resumeState = null) {
       appWindow?.webContents.send("market-status", marketStore.status());
       const page = await scanKeywordPages(shopWindow.webContents, keywords[index], {
         isActive: () => generation === scanGeneration,
-        runId: progress.runId, onRequest
+        runId: progress.runId, onRequest, maxPages
       });
       if (generation !== scanGeneration) return;
       marketStore.recordKeywordPages(progress.runId, keywords[index], page);
@@ -349,12 +372,13 @@ async function scan(resumeState = null) {
     for (const keyword of new Set(candidates.map((item) => item.keyword))) {
       if (generation !== scanGeneration) return;
       await wait(keywordDelayMs);
+      if (generation !== scanGeneration) return;
       marketStore.markSearchAttempt(progress.runId, keyword);
       progress.requestStats.searches += 1;
       saveCheckpoint(progress);
       appWindow?.webContents.send("market-status", marketStore.status());
       const result = await scanKeywordPages(shopWindow.webContents, keyword, {
-        isActive: () => generation === scanGeneration, runId: progress.runId, onRequest,
+        isActive: () => generation === scanGeneration, runId: progress.runId, onRequest, maxPages,
         targets: candidates.filter((item) => item.keyword === keyword)
       });
       if (result.status !== "COMPLETE") {
@@ -424,6 +448,7 @@ async function scan(resumeState = null) {
       pausedScan = progress;
       const status = /請先登入/.test(error.message) ? "AUTH_REQUIRED" : "CHALLENGE_REQUIRED";
       progress.pauseReason = status;
+      if (status === "CHALLENGE_REQUIRED") progress.challengeAt = lastChallengeAt = Date.now();
       saveCheckpoint(progress);
       marketStore.finishRun(progress.runId, status, {
         attempted: progress.nextIndex, succeeded: progress.pageStatuses
@@ -431,7 +456,7 @@ async function scan(resumeState = null) {
         listings: progress.listings.length
       });
       appWindow?.webContents.send("market-status", marketStore.status());
-      logEvent(status, { runId: progress.runId, ...progress.requestStats });
+      logEvent(status, { runId: progress.runId, error: error.message, ...progress.requestStats });
       appWindow?.webContents.send("scan-state", "paused");
       shopWindow?.focus();
       sendStatus(`${error.message} 請在查詢頁完成處理，再按「驗證完成，繼續」。搜尋嘗試 ${progress.requestStats?.searches ?? 0} 次，官方查詢請求 ${progress.requestStats?.requests ?? 0} 次。`, "error");
@@ -449,6 +474,7 @@ async function scan(resumeState = null) {
         listings: progress.listings.length,
         paginationStatus: "PAGINATION_UNVERIFIED"
       }, "CANDIDATE_VERIFICATION_INTERRUPTED");
+      logEvent("PARTIAL", { runId: progress.runId, error: error.message });
       appWindow?.webContents.send("market-status", marketStore.status());
       appWindow?.webContents.send("scan-state", "paused");
       sendStatus(`掛單快照已保存；候選確認中斷：${error.message}。請處理後按「驗證完成，繼續」。`, "error");
@@ -462,7 +488,8 @@ async function scan(resumeState = null) {
     appWindow?.webContents.send("market-status", marketStore.status());
     activeProgress = null;
     stopScanning();
-    logEvent(status, { runId: progress?.runId ?? null });
+    logEvent(status, { runId: progress?.runId ?? null, error: error.message,
+      ...(error.mismatch ? { mismatch: error.mismatch } : {}) });
     sendStatus(`${error.message} 自動掃描已停止。`, "error");
   } finally {
     scanInProgress = false;
@@ -482,7 +509,36 @@ function stopScanning() {
   clearCheckpoint();
   if (scanTimer) clearInterval(scanTimer);
   scanTimer = null;
+  if (cooldownTimer) clearTimeout(cooldownTimer);
+  cooldownTimer = null;
   appWindow?.webContents.send("scan-state", "stopped");
+}
+
+function runScan(resumeState = null) {
+  return syncScheduler.run("gnjoy-ui", () => scan(resumeState));
+}
+
+function startScanLoop(intervalMs, resumeState = null) {
+  if (scanTimer) clearInterval(scanTimer);
+  if (cooldownTimer) clearTimeout(cooldownTimer);
+  appWindow?.webContents.send("scan-state", "running");
+  const begin = () => {
+    cooldownTimer = null;
+    scanTimer = setInterval(() => {
+      if (!importInProgress && !pausedScan && !syncScheduler.sources.has("gnjoy-ui")) {
+        runScan().catch((error) => logEvent("SCHEDULED_SCAN_FAILED", { error: error.message }));
+      }
+    }, intervalMs);
+    return runScan(resumeState);
+  };
+  const waitMs = lastChallengeAt + challengeCooldownMs - Date.now();
+  if (waitMs <= 0) return begin();
+  // Keep the checkpoint until the delayed resume starts, so a restart can still resume.
+  cooldownTimer = setTimeout(() => begin().catch((error) =>
+    logEvent("SCHEDULED_SCAN_FAILED", { error: error.message })), waitMs);
+  logEvent("CHALLENGE_COOLDOWN", { until: new Date(Date.now() + waitMs).toISOString() });
+  sendStatus(`剛遇到圖形驗證，冷卻中：${new Date(Date.now() + waitMs)
+    .toLocaleTimeString("zh-TW", { hour12: false })} 後才開始搜尋。可隨時按「停止」。`);
 }
 
 ipcMain.handle("open-shop", () => {
@@ -500,6 +556,10 @@ ipcMain.handle("start-scanning", async (_event, config) => {
   const shouldIncludeCatalog = config?.includeCatalog === true;
   const intervalMinutes = Number(config?.intervalMinutes ?? 10);
   const ratio = Number(config?.ratio);
+  const pageLimit = Number(config?.maxPages ?? 20);
+  const excluded = Array.isArray(config?.excludedKeywords)
+    ? [...new Set(config.excludedKeywords.map((value) => String(value).trim()).filter(Boolean))]
+    : [];
   if (!keywords.length && !shouldIncludeHotKeywords && !shouldIncludeCatalog) throw new Error("請輸入追蹤關鍵字或選擇其他搜尋來源。");
   if (!Number.isInteger(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 120) {
     throw new Error("掃描間隔需介於 5 到 120 分鐘。");
@@ -507,17 +567,21 @@ ipcMain.handle("start-scanning", async (_event, config) => {
   if (!Number.isFinite(ratio) || ratio < 0.01 || ratio > 0.5) {
     throw new Error("低價門檻需介於 1% 到 50%。");
   }
+  if (!Number.isInteger(pageLimit) || pageLimit < 1 || pageLimit > 20) {
+    throw new Error("每個關鍵字最多頁數需介於 1 到 20。");
+  }
   watchedKeywords = keywords;
   includeHotKeywords = shouldIncludeHotKeywords;
   includeCatalog = shouldIncludeCatalog;
   scanIntervalMs = intervalMinutes * 60 * 1000;
   thresholdRatio = ratio;
+  maxPages = pageLimit;
+  excludedKeywords = excluded;
   pausedScan = null;
+  logEvent("SCAN_SETTINGS", { intervalMinutes, maxPages, keywords: keywords.length,
+    includeHotKeywords, includeCatalog, excludedKeywords });
   if (!shopWindow || shopWindow.isDestroyed()) openShopWindow();
-  if (scanTimer) clearInterval(scanTimer);
-  scanTimer = setInterval(scan, scanIntervalMs);
-  appWindow?.webContents.send("scan-state", "running");
-  await scan();
+  await startScanLoop(scanIntervalMs);
 });
 
 ipcMain.handle("resume-scanning", async () => {
@@ -530,9 +594,7 @@ ipcMain.handle("resume-scanning", async () => {
     pausedScan = progress;
     throw new Error("查詢頁已關閉，請先開啟並完成驗證。");
   }
-  scanTimer = setInterval(scan, progress.intervalMs ?? scanIntervalMs);
-  appWindow?.webContents.send("scan-state", "running");
-  await scan(progress);
+  await startScanLoop(progress.intervalMs ?? scanIntervalMs, progress);
 });
 
 ipcMain.handle("stop-scanning", () => stopScanning());
@@ -560,7 +622,7 @@ ipcMain.handle("import-market-file", async (_event, input) => {
     .validateConfiguration();
   importInProgress = true;
   try {
-    const report = await new Promise((resolve, reject) => {
+    const report = await syncScheduler.run(input.sourceId, () => new Promise((resolve, reject) => {
       const worker = new Worker(path.join(__dirname, "import_worker.cjs"), {
         workerData: { filename: path.join(app.getPath("userData"), "market.sqlite"),
           input, ratio: thresholdRatio }
@@ -570,7 +632,7 @@ ipcMain.handle("import-market-file", async (_event, input) => {
       worker.once("error", reject);
       worker.once("exit", (code) => code === 0 && result?.ok ? resolve(result.report) :
         reject(new Error(result?.error ?? "匯入工作者異常結束")));
-    });
+    }));
     appWindow?.webContents.send("market-status", marketStore.status());
     return report;
   } finally { importInProgress = false; }
@@ -612,10 +674,13 @@ if (hasSingleInstanceLock) app.on("second-instance", () => {
 if (hasSingleInstanceLock) app.whenReady().then(async () => {
   logStartup("APP_READY");
   marketStore = new MarketStore(path.join(app.getPath("userData"), "market.sqlite"));
+  try { marketStore.processPendingObservations(); }
+  catch (error) { logEvent("OBSERVATION_ANALYSIS_DEFERRED", { error: error.message }); }
   marketStore.markInterruptedDeliveries?.();
   logStartup("STORE_READY");
   discordWebhook = loadWebhook();
   pausedScan = loadCheckpoint();
+  lastChallengeAt = Number(pausedScan?.challengeAt) || 0;
   if (marketStore.db) {
     const configuredFreshness = Number(process.env.ROZ_FRESHNESS_MINUTES || 15);
     localServer = createLocalServer(new MarketRepository(marketStore,
@@ -632,12 +697,13 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
       } : null,
       activeSource: importInProgress ? "AUTHORIZED_IMPORT" :
         scanInProgress ? "gnjoy-ui" : null,
+      scheduler: syncScheduler.status(),
       asOf: new Date().toISOString() })
     });
     localUrl = await localServer.start();
   }
   createAppWindow();
-  deliveryTimer = setInterval(() => deliverPendingAlerts().catch(() =>
+  deliveryTimer = setInterval(() => syncScheduler.run("discord-outbox", deliverPendingAlerts).catch(() =>
     logEvent("DELIVERY_LOOP_FAILED")), 60000);
 }).catch((error) => {
   logStartup("STARTUP_FAILED", error);
@@ -649,5 +715,5 @@ if (hasSingleInstanceLock) app.on("window-all-closed", () => {
   localServer?.close().catch((error) => logStartup("LOCAL_SERVER_CLOSE_FAILED", error));
   if (deliveryTimer) clearInterval(deliveryTimer);
   marketStore?.close();
-  if (process.platform !== "darwin") app.quit();
+  if (process.platform !== "darwin" && !quitting) quitApp();
 });

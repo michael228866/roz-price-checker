@@ -20,7 +20,9 @@ test("stores catalog, observations and one alert per event", () => {
     assert.equal(store.saveVisibleAlerts([{ ...item, referencePrice: 1000 }]).length, 0);
     store.finishRun(run, "PARTIAL", { attempted: 1, succeeded: 1, listings: 1 });
     assert.deepEqual({ catalog: store.status().catalog, listings: store.status().listings,
-      pendingAlerts: store.status().pendingAlerts }, { catalog: 1, listings: 1, pendingAlerts: 1 });
+      pendingAlerts: store.status().pendingAlerts }, { catalog: 1, listings: 1, pendingAlerts: 0 });
+    assert.equal(store.db.prepare(`SELECT delivery_status FROM price_alerts
+      WHERE type='VISIBLE_PAGE_LOW_PRICE'`).get().delivery_status, "verification_pending");
     const second = store.startRun();
     store.saveObservations(second, [{ ...item, price: 90, quantity: 2 }], []);
     store.finishRun(second, "PARTIAL");
@@ -78,15 +80,22 @@ test("alert location is a per-event snapshot and never borrows a previous positi
       source: "shop_detail_response", confidence: "MATCHED_SHOP_DETAIL" }).length, 0);
     assert.equal(save({ mapName: "prontera", x: 1, y: 1,
       source: "unconfirmed", confidence: "LOW" }).length, 0);
-    const alerts = store.pendingAlerts();
+    const alerts = store.db.prepare(`SELECT location_map AS mapName, location_x AS x,
+      location_y AS y FROM price_alerts`).all();
     assert.deepEqual(alerts.map((alert) => [alert.mapName, alert.x, alert.y]),
       [["prontera", 162, 92]]);
-    assert.equal(store.db.prepare("SELECT location_map FROM listings LIMIT 1").get().location_map, null);
+    assert.equal(store.pendingAlerts().length, 0);
+    const historicalLocation = store.db.prepare(`SELECT location_map, location_x,
+      location_y, location_verified_at, location_version_key FROM listings LIMIT 1`).get();
+    assert.deepEqual([historicalLocation.location_map, historicalLocation.location_x,
+      historicalLocation.location_y], ["prontera", 120, 80]);
+    assert.ok(historicalLocation.location_verified_at);
+    assert.ok(historicalLocation.location_version_key);
   } finally {
     store.close();
   }
   const reopened = new MarketStore(filename);
-  try { assert.equal(reopened.pendingAlerts().length, 1); }
+  try { assert.equal(reopened.db.prepare("SELECT COUNT(*) AS count FROM price_alerts").get().count, 1); }
   finally {
     reopened.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -115,7 +124,7 @@ test("legacy SQLite rows survive the additive location migration", () => {
   const store = new MarketStore(filename);
   try {
     assert.equal(store.status().listings, 1);
-    assert.equal(store.pendingAlerts()[0].mapName, null);
+    assert.equal(store.pendingAlerts().length, 0);
     assert.equal(store.db.prepare("SELECT key FROM price_alerts").get().key, "alert");
   } finally {
     store.close();
@@ -303,4 +312,65 @@ test("a newer partial observation revokes an outdated active asking price", () =
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("online SQLite backup keeps migrated rows and refuses to overwrite an existing backup", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "roz-backup-"));
+  const filename = path.join(directory, "market.sqlite");
+  const destination = path.join(directory, "backup.sqlite");
+  const store = new MarketStore(filename);
+  try {
+    store.importCatalog([{ name: "Stone", tier: "P0" }]);
+    await store.backupTo(destination);
+    await assert.rejects(store.backupTo(destination), /already exists/);
+    const backup = new MarketStore(destination);
+    try {
+      assert.equal(backup.status().catalog, 1);
+      assert.equal(backup.db.prepare("SELECT MAX(version) AS version FROM schema_migrations")
+        .get().version, 3);
+    } finally { backup.close(); }
+  } finally { store.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("complete UI observation without observedAt enters watchlist without an SQLite binding error", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "roz-ui-watchlist-"));
+  const store = new MarketStore(path.join(directory, "market.sqlite"));
+  try {
+    const base = { serverId: 529, keyword: "Stone", itemName: "Stone",
+      specification: "complete-spec", specComplete: true, storeType: "販售", quantity: 1 };
+    const references = [1, 2, 3].map((index) => ({ ...base,
+      shop: `seller-${index}`, ssi: `seller-${index}`, price: 1000 }));
+    const bargain = { ...base, shop: "bargain", ssi: "bargain", price: 100 };
+    store.saveObservations(store.startRun(), [...references, bargain], [],
+      { scannedKeywords: ["Stone"] });
+    assert.equal(store.recordWatchlist([bargain], "gnjoy-ui", 0.15), 1);
+    const watch = store.db.prepare(`SELECT observed_at AS observedAt, reference_price AS median,
+      sample_count AS sellers FROM price_watchlist`).get();
+    assert.ok(Number.isFinite(Date.parse(watch.observedAt)));
+    assert.equal(watch.median, 1000);
+    assert.equal(watch.sellers, 3);
+  } finally { store.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("failed schema migration rolls back added tables and keeps legacy listings", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "roz-migration-rollback-"));
+  const filename = path.join(directory, "market.sqlite");
+  const legacy = new DatabaseSync(filename);
+  legacy.exec(`CREATE TABLE listings (key TEXT PRIMARY KEY, server_id INTEGER,
+    shop TEXT, item_name TEXT, specification TEXT, price INTEGER, quantity INTEGER,
+    spec_complete INTEGER, first_seen TEXT, last_seen TEXT);
+    INSERT INTO listings VALUES ('old', 529, 'Shop', 'Stone', 'spec', 100, 1, 1, 'old', 'old');
+    CREATE VIEW schema_migrations AS SELECT 1 AS version, 'old' AS applied_at;`);
+  legacy.close();
+  try {
+    assert.throws(() => new MarketStore(filename));
+    const db = new DatabaseSync(filename);
+    try {
+      assert.equal(db.prepare("SELECT price FROM listings WHERE key='old'").get().price, 100);
+      assert.equal(db.prepare("PRAGMA table_info(listings)").all()
+        .some((column) => column.name === "location_verified_at"), false);
+      assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM sqlite_master
+        WHERE name='observation_events'`).get().count, 0);
+    } finally { db.close(); }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });

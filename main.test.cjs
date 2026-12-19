@@ -80,7 +80,8 @@ test("resumes after human verification without losing completed keywords", async
     __dirname,
     setTimeout: (callback) => callback(),
     setInterval: () => 1,
-    clearInterval() {}
+    clearInterval() {},
+    clearTimeout() {}
   });
   await Promise.resolve();
 
@@ -89,6 +90,7 @@ test("resumes after human verification without losing completed keywords", async
   assert.ok(events.some(({ name, value }) => name === "scan-state" && value === "paused"));
 
   await handlers.get("resume-scanning")();
+  await new Promise((resolve) => setImmediate(resolve)); // cooldown timer fires the scan
   assert.equal(queries, 3);
   assert.equal(events.find(({ name }) => name === "scan-results").value.listingCount, 2);
 
@@ -137,6 +139,7 @@ test("challenge before the search form is ready keeps a resumable checkpoint", a
     assert.equal(checkpoint.planned, false);
     challenged = false;
     await handlers.get("resume-scanning")();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(searched, 1);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
@@ -147,7 +150,7 @@ test("Electron opens the local market URL in the system browser", async () => {
   let opened;
   class BrowserWindow {
     constructor() { this.webContents = { send() {}, once() {}, on() {} }; }
-    loadFile() {} once() {} show() {} focus() {}
+    loadFile() {} once() {} on() {} show() {} focus() {}
   }
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8"), {
     require: (name) => name === "electron" ? {
@@ -185,6 +188,104 @@ test("a second app instance quits before opening the shared user data", () => {
   });
   assert.equal(quits, 1);
   assert.equal(readyCalls, 0);
+});
+
+test("closing the query window stops scanning before quitting Electron once", () => {
+  const handlers = new Map();
+  const directory = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "roz-close-"));
+  let closeHandler;
+  let closedHandler;
+  let quits = 0;
+  class BrowserWindow {
+    constructor() { this.webContents = { send() {} }; }
+    loadURL() {}
+    on(name, callback) {
+      if (name === "close") closeHandler = callback;
+      if (name === "closed") closedHandler = callback;
+    }
+    isDestroyed() { return false; }
+  }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8"), {
+    require: (name) => name === "electron" ? {
+      app: { requestSingleInstanceLock: () => true,
+        whenReady: () => new Promise(() => {}), on() {},
+        getPath: () => directory,
+        quit: () => { quits += 1; } },
+      BrowserWindow, ipcMain: { handle: (name, callback) => handlers.set(name, callback) }
+    } : require(name),
+    __dirname, clearInterval() {}
+  });
+  handlers.get("open-shop")();
+  closeHandler();
+  assert.equal(quits, 0);
+  closedHandler();
+  closedHandler();
+  assert.equal(quits, 1);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("closing the main window also quits Electron", () => {
+  const directory = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "roz-main-close-"));
+  let closedHandler;
+  let quits = 0;
+  class BrowserWindow {
+    constructor() { this.webContents = { send() {}, on() {}, once() {} }; }
+    loadFile() {}
+    on(name, callback) { if (name === "closed") closedHandler = callback; }
+    once() {}
+  }
+  const source = `${fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8")}
+    globalThis.openMainForTest = createAppWindow;`;
+  const context = {
+    require: (name) => name === "electron" ? {
+      app: { requestSingleInstanceLock: () => true,
+        whenReady: () => new Promise(() => {}), on() {},
+        getPath: () => directory, quit: () => { quits += 1; } },
+      BrowserWindow, ipcMain: { handle() {} }
+    } : require(name),
+    __dirname, clearInterval() {}
+  };
+  vm.runInNewContext(source, context);
+  context.openMainForTest();
+  closedHandler();
+  assert.equal(quits, 1);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("scanning waits out the cooldown after a challenge and stop cancels it", async () => {
+  const directory = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "roz-cooldown-"));
+  const timeouts = [];
+  const cleared = [];
+  let intervals = 0;
+  const source = `${fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8")}
+    globalThis.setChallengeForTest = (value) => { lastChallengeAt = value; };
+    globalThis.startLoopForTest = startScanLoop;
+    globalThis.stopForTest = stopScanning;`;
+  const context = {
+    require: (name) => name === "electron" ? {
+      app: { requestSingleInstanceLock: () => true,
+        whenReady: () => new Promise(() => {}), on() {}, getPath: () => directory, quit() {} },
+      BrowserWindow: class {}, ipcMain: { handle() {} }
+    } : require(name),
+    __dirname,
+    setTimeout: (callback, ms) => { timeouts.push(ms); return "cooldown"; },
+    clearTimeout: (id) => cleared.push(id),
+    setInterval: () => { intervals += 1; return "interval"; },
+    clearInterval() {}
+  };
+  vm.runInNewContext(source, context);
+  context.setChallengeForTest(Date.now());
+  context.startLoopForTest(600000);
+  assert.equal(timeouts.length, 1);
+  assert.ok(timeouts[0] > 29 * 60000 && timeouts[0] <= 30 * 60000);
+  assert.equal(intervals, 0);
+  context.stopForTest();
+  assert.ok(cleared.includes("cooldown"));
+  context.setChallengeForTest(Date.now() - 31 * 60000);
+  await context.startLoopForTest(600000);
+  assert.equal(timeouts.length, 1);
+  assert.equal(intervals, 1);
+  fs.rmSync(directory, { recursive: true, force: true });
 });
 
 test("checkpoint after the final keyword resumes the analysis phase", () => {

@@ -102,16 +102,26 @@ function listingIdentity(item) {
   ])).digest("hex");
 }
 
-function analyze(items, history = [], recent = []) {
+function analyze(items, history = [], recent = [], { includeItemsAsReferences = true } = {}) {
   const groups = new Map();
+  const candidateGroups = new Map();
   const latest = new Map();
-  const current = new Set(items.map(listingIdentity));
-  for (const item of [...history, ...items]) {
-    if (!Number.isSafeInteger(item.price) || item.price <= 0 ||
-        item.serverId !== SERVER_ID || item.marketKind === "ASK_HISTORY" ||
-        item.marketKind === "SALE_HISTORY" || item.marketKind === "RECENT_ASK" ||
-        item.storeType !== "販售" ||
-        !item.specComplete || !item.shop) continue;
+  const eligible = (item) => Number.isSafeInteger(item.price) && item.price > 0 &&
+    item.serverId === SERVER_ID && item.marketKind !== "ASK_HISTORY" &&
+    item.marketKind !== "SALE_HISTORY" && item.marketKind !== "RECENT_ASK" &&
+    item.storeType === "販售" && item.specComplete && item.shop;
+  for (const item of items) {
+    if (!eligible(item)) continue;
+    const key = `${item.serverId}:${item.specification}`;
+    if (!candidateGroups.has(key)) candidateGroups.set(key, new Map());
+    const identity = listingIdentity(item);
+    const previous = candidateGroups.get(key).get(identity);
+    if (!previous || (item.observedAt ?? "") >= (previous.observedAt ?? "")) {
+      candidateGroups.get(key).set(identity, item);
+    }
+  }
+  for (const item of [...history, ...(includeItemsAsReferences ? items : [])]) {
+    if (!eligible(item)) continue;
     latest.set(listingIdentity(item), item);
   }
   for (const item of latest.values()) {
@@ -127,7 +137,7 @@ function analyze(items, history = [], recent = []) {
     sellers.add(item.shop);
     recentSellers.set(item.specification, sellers);
   }
-  for (const group of groups.values()) {
+  for (const [key, group] of groups) {
     const cheapestBySeller = new Map();
     for (const item of group) {
       const previous = cheapestBySeller.get(item.shop);
@@ -135,8 +145,7 @@ function analyze(items, history = [], recent = []) {
     }
     const sorted = [...cheapestBySeller].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
     const sellerIndex = new Map(sorted.map(([shop], index) => [shop, index]));
-    for (const item of group) {
-      if (!current.has(listingIdentity(item))) continue;
+    for (const item of candidateGroups.get(key)?.values() ?? []) {
       const excluded = sellerIndex.get(item.shop);
       const sampleCount = sorted.length - (excluded === undefined ? 0 : 1);
       if (!sampleCount) continue;

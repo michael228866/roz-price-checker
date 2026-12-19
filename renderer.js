@@ -3,6 +3,8 @@ const ratioInput = document.querySelector("#ratio");
 const includeHotInput = document.querySelector("#include-hot");
 const includeCatalogInput = document.querySelector("#include-catalog");
 const intervalInput = document.querySelector("#interval");
+const maxPagesInput = document.querySelector("#max-pages");
+const excludeInput = document.querySelector("#exclude-keywords");
 const startButton = document.querySelector("#start");
 const resumeButton = document.querySelector("#resume");
 const stopButton = document.querySelector("#stop");
@@ -47,6 +49,8 @@ ratioInput.value = localStorage.getItem("ratio") || "15";
 includeHotInput.checked = localStorage.getItem("includeHotKeywords") === "true";
 includeCatalogInput.checked = localStorage.getItem("includeCatalog") === "true";
 intervalInput.value = localStorage.getItem("intervalMinutes") || "10";
+maxPagesInput.value = localStorage.getItem("maxPages") || "20";
+excludeInput.value = localStorage.getItem("excludedKeywords") ?? "服飾";
 
 function showMarketStatus(status) {
   const coverage = status.coverage;
@@ -109,9 +113,14 @@ startButton.addEventListener("click", async () => {
   localStorage.setItem("ratio", ratioInput.value);
   localStorage.setItem("includeHotKeywords", String(includeHotKeywords));
   localStorage.setItem("includeCatalog", String(includeCatalog));
+  const maxPages = Number(maxPagesInput.value);
   localStorage.setItem("intervalMinutes", String(intervalMinutes));
+  localStorage.setItem("maxPages", String(maxPages));
+  localStorage.setItem("excludedKeywords", excludeInput.value);
+  const excludedKeywords = excludeInput.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
   try {
-    await window.shopAlert.startScanning({ keywords, ratio, includeHotKeywords, includeCatalog, intervalMinutes });
+    await window.shopAlert.startScanning({ keywords, ratio, includeHotKeywords, includeCatalog,
+      intervalMinutes, maxPages, excludedKeywords });
   } catch (error) {
     setStatus(error.message, "error");
   }

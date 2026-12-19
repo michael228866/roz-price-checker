@@ -56,6 +56,9 @@ test("local market API is loopback only, read only and searches Chinese names sa
     assert.equal((await fetch(url + "api/coverage")).status, 200);
     assert.equal((await fetch(url + "api/items/" + "a".repeat(64) + "/history")).status, 200);
     assert.equal((await fetch(url + "api/alerts")).status, 200);
+    assert.equal((await fetch(url + "api/alerts?order=invalid")).status, 400);
+    assert.equal((await fetch(url + "api/items?q=" + "a".repeat(2100))).status, 414);
+    assert.equal((await fetch(url + "api/alerts")).headers.get("cache-control"), "no-store");
     assert.equal((await fetch(url + "api/admin")).status, 404);
     await server.close();
     await assert.rejects(fetch(url + "api/health"));

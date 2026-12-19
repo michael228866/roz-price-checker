@@ -87,13 +87,16 @@ class AuthorizedFileAdapter {
   constructor(sourceId, authorizationReference) {
     this.sourceId = sourceId;
     this.sourceType = "AUTHORIZED_IMPORT";
-    this.permissionStatus = authorizationReference ? "AUTHORIZED_BY_USER" : "AUTHORIZATION_REQUIRED";
+    this.permissionStatus = authorizationReference ? "USER_DECLARED" : "AUTHORIZATION_REQUIRED";
     this.capabilities = { csv: true, json: true, incrementalSync: false };
     this.authorizationReference = authorizationReference;
   }
 
   validateConfiguration() {
-    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(this.sourceId) ||
+    if (typeof this.sourceId !== "string" ||
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(this.sourceId) ||
+        ["gnjoy-ui", "official-api", "authorized-file", "discord-outbox"]
+          .includes(this.sourceId.toLowerCase()) ||
         typeof this.authorizationReference !== "string" ||
         !this.authorizationReference.trim() || this.authorizationReference.length > 300) {
       throw new TypeError("需要有效來源 ID 與授權依據");
@@ -122,8 +125,11 @@ class AuthorizedFileAdapter {
   }
 
   normalize(row) { return validateRow(row, this.sourceId); }
-  reportStatus() { return { sourceId: this.sourceId, permissionStatus: this.permissionStatus,
-    capabilities: this.capabilities }; }
+  reportStatus() { return { sourceId: this.sourceId, sourceType: this.sourceType,
+    authorizationStatus: this.permissionStatus, permissionStatus: this.permissionStatus,
+    capabilities: this.capabilities, lastSyncAt: null, lastError: null,
+    freshnessPolicy: "OBSERVED_AT_ARCHIVE", completenessPolicy: "FULL_SPEC_REQUIRED",
+    supportsIncremental: false, supportsActiveListingVerification: false }; }
 }
 
 class OfficialApiAdapter {
@@ -136,7 +142,11 @@ class OfficialApiAdapter {
   validateConfiguration() { throw new Error("AUTHORIZATION_REQUIRED"); }
   fetchOrImport() { this.validateConfiguration(); }
   normalize() { this.validateConfiguration(); }
-  reportStatus() { return { sourceId: this.sourceId, permissionStatus: this.permissionStatus }; }
+  reportStatus() { return { sourceId: this.sourceId, sourceType: this.sourceType,
+    authorizationStatus: this.permissionStatus, permissionStatus: this.permissionStatus,
+    capabilities: this.capabilities, lastSyncAt: null, lastError: null,
+    freshnessPolicy: "UNCONFIGURED", completenessPolicy: "UNCONFIGURED",
+    supportsIncremental: false, supportsActiveListingVerification: false }; }
 }
 
 class MockOfficialApiAdapter extends OfficialApiAdapter {

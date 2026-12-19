@@ -13,6 +13,8 @@ test("accepts only Discord webhook endpoints and suppresses mentions", async () 
     return { ok: true };
   });
   assert.deepEqual(sent.allowed_mentions.parse, []);
+  assert.doesNotMatch(JSON.stringify(sent), /Abc_123/);
+  assert.match(sent.content, /確認狀態：未確認/);
 });
 
 test("HTTP 429 preserves the retry delay for the outbox", async () => {
