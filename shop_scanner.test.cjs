@@ -207,3 +207,14 @@ test("next page link is found in old and changed pagination markup", () => {
   assert.equal(find([numbered], 2), numbered);
   assert.equal(find([link({ onclick: "goPage(12)" }, "12"), link({}, "2", false)], 2), undefined);
 });
+
+test("page turns wait for the configured query delay", async () => {
+  const setup = fixture();
+  const waits = [];
+  await scanKeywordPages(setup.webContents, "Stone", {
+    captureSearch: setup.captureSearch, wait: async (ms) => { waits.push(ms); },
+    rowsMatch: () => true, enrichRows: (rows) => rows, pageDelayMs: () => 12345
+  });
+  assert.ok(waits.includes(12345));
+  assert.ok(!waits.includes(3000));
+});

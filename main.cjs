@@ -16,9 +16,12 @@ const { AuthorizedFileAdapter } = require("./source_import.cjs");
 const { SyncScheduler } = require("./sync_scheduler.cjs");
 
 const shopUrl = "https://event.gnjoy.com.tw/RoZ/RoZ_ShopSearch";
-const keywordDelayMs = 3000;
+let queryDelaySeconds = 15;
+// Pause before every search or page turn, ±30% so requests are not evenly spaced.
+// 2026-12 log: a fixed 3 s pace was challenged after ~10 requests in under 40 s.
+const queryDelayMs = () => Math.round(queryDelaySeconds * 1000 * (0.7 + Math.random() * 0.6));
 // 10-15 log: resuming at full speed right after a challenge was challenged again within minutes.
-const challengeCooldownMs = 30 * 60 * 1000;
+let challengeCooldownMinutes = 30;
 let scanIntervalMs = 10 * 60 * 1000;
 let lastChallengeAt = 0;
 let cooldownTimer;
@@ -294,7 +297,7 @@ async function scan(resumeState = null) {
         requestStats: { searches: 0, requests: 0 },
         ratio: thresholdRatio, intervalMs: scanIntervalMs,
         config: { watchedKeywords, includeHotKeywords, includeCatalog, maxPages,
-          excludedKeywords },
+          excludedKeywords, queryDelaySeconds, challengeCooldownMinutes },
         runId: marketStore.startRun() };
       saveCheckpoint(progress);
     }
@@ -304,6 +307,7 @@ async function scan(resumeState = null) {
       includeCatalog = progress.config.includeCatalog;
       maxPages = progress.config.maxPages ?? 20;
       excludedKeywords = progress.config.excludedKeywords ?? [];
+      queryDelaySeconds = progress.config.queryDelaySeconds ?? 15;
     }
     await waitForShopReady();
     if (generation !== scanGeneration) return;
@@ -337,7 +341,7 @@ async function scan(resumeState = null) {
     sendStatus(`掃描中：${keywords.length} 個關鍵字${includeHotKeywords ? `（網站熱門詞 ${hotKeywordCount} 個）` : ""}…`);
     for (let index = progress.nextIndex; index < keywords.length; index += 1) {
       if (generation !== scanGeneration) return;
-      if (index > 0 || resumeState) await wait(keywordDelayMs);
+      if (index > 0 || resumeState) await wait(queryDelayMs());
       if (generation !== scanGeneration) return;
       marketStore.markSearchAttempt(progress.runId, keywords[index]);
       progress.requestStats.searches += 1;
@@ -345,7 +349,7 @@ async function scan(resumeState = null) {
       appWindow?.webContents.send("market-status", marketStore.status());
       const page = await scanKeywordPages(shopWindow.webContents, keywords[index], {
         isActive: () => generation === scanGeneration,
-        runId: progress.runId, onRequest, maxPages,
+        runId: progress.runId, onRequest, maxPages, pageDelayMs: queryDelayMs,
         onDiagnostic: (details) => logEvent("PAGINATION_UNVERIFIED",
           { runId: progress.runId, keyword: keywords[index], ...details })
       });
@@ -384,7 +388,7 @@ async function scan(resumeState = null) {
     saveCheckpoint(progress);
     for (const keyword of new Set(candidates.map((item) => item.keyword))) {
       if (generation !== scanGeneration) return;
-      await wait(keywordDelayMs);
+      await wait(queryDelayMs());
       if (generation !== scanGeneration) return;
       marketStore.markSearchAttempt(progress.runId, keyword);
       progress.requestStats.searches += 1;
@@ -392,7 +396,7 @@ async function scan(resumeState = null) {
       appWindow?.webContents.send("market-status", marketStore.status());
       const result = await scanKeywordPages(shopWindow.webContents, keyword, {
         isActive: () => generation === scanGeneration, runId: progress.runId, onRequest, maxPages,
-        targets: candidates.filter((item) => item.keyword === keyword)
+        pageDelayMs: queryDelayMs, targets: candidates.filter((item) => item.keyword === keyword)
       });
       if (result.status !== "COMPLETE") {
         for (const item of candidates.filter((entry) => entry.keyword === keyword)) {
@@ -549,7 +553,7 @@ function startScanLoop(intervalMs, resumeState = null) {
     }, intervalMs);
     return runScan(resumeState);
   };
-  const waitMs = lastChallengeAt + challengeCooldownMs - Date.now();
+  const waitMs = lastChallengeAt + challengeCooldownMinutes * 60000 - Date.now();
   if (waitMs <= 0) return begin();
   // Keep the checkpoint until the delayed resume starts, so a restart can still resume.
   cooldownTimer = setTimeout(() => begin().catch((error) =>
@@ -575,6 +579,8 @@ ipcMain.handle("start-scanning", async (_event, config) => {
   const intervalMinutes = Number(config?.intervalMinutes ?? 10);
   const ratio = Number(config?.ratio);
   const pageLimit = Number(config?.maxPages ?? 20);
+  const delaySeconds = Number(config?.queryDelaySeconds ?? 15);
+  const cooldownMinutes = Number(config?.challengeCooldownMinutes ?? 30);
   const excluded = Array.isArray(config?.excludedKeywords)
     ? [...new Set(config.excludedKeywords.map((value) => String(value).trim()).filter(Boolean))]
     : [];
@@ -588,6 +594,12 @@ ipcMain.handle("start-scanning", async (_event, config) => {
   if (!Number.isInteger(pageLimit) || pageLimit < 1 || pageLimit > 20) {
     throw new Error("每個關鍵字最多頁數需介於 1 到 20。");
   }
+  if (!Number.isInteger(delaySeconds) || delaySeconds < 3 || delaySeconds > 60) {
+    throw new Error("每次查詢間隔需介於 3 到 60 秒。");
+  }
+  if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 0 || cooldownMinutes > 120) {
+    throw new Error("被擋後冷卻時間需介於 0 到 120 分鐘。");
+  }
   watchedKeywords = keywords;
   includeHotKeywords = shouldIncludeHotKeywords;
   includeCatalog = shouldIncludeCatalog;
@@ -595,9 +607,11 @@ ipcMain.handle("start-scanning", async (_event, config) => {
   thresholdRatio = ratio;
   maxPages = pageLimit;
   excludedKeywords = excluded;
+  queryDelaySeconds = delaySeconds;
+  challengeCooldownMinutes = cooldownMinutes;
   pausedScan = null;
-  logEvent("SCAN_SETTINGS", { intervalMinutes, maxPages, keywords: keywords.length,
-    includeHotKeywords, includeCatalog, excludedKeywords });
+  logEvent("SCAN_SETTINGS", { intervalMinutes, maxPages, queryDelaySeconds, challengeCooldownMinutes,
+    keywords: keywords.length, includeHotKeywords, includeCatalog, excludedKeywords });
   if (!shopWindow || shopWindow.isDestroyed()) openShopWindow();
   await startScanLoop(scanIntervalMs);
 });
@@ -612,6 +626,7 @@ ipcMain.handle("resume-scanning", async () => {
     pausedScan = progress;
     throw new Error("查詢頁已關閉，請先開啟並完成驗證。");
   }
+  challengeCooldownMinutes = progress.config?.challengeCooldownMinutes ?? challengeCooldownMinutes;
   await startScanLoop(progress.intervalMs ?? scanIntervalMs, progress);
 });
 

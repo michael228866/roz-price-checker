@@ -12,7 +12,8 @@ test("challenge report splits by settings, challenges and idle gaps", () => {
     { id: 5, startedAt: at(2000), pages: 30 }               // next day: idle gap
   ];
   const events = [
-    { at: at(-1), code: "SCAN_SETTINGS", intervalMinutes: 20, maxPages: 5 },
+    { at: at(-1), code: "SCAN_SETTINGS", intervalMinutes: 20, maxPages: 5,
+      queryDelaySeconds: 15 },
     { at: at(45), code: "CHALLENGE_REQUIRED", runId: 3, searches: 4, requests: 10 },
     { at: at(50), code: "CHALLENGE_REQUIRED", runId: 3, searches: 5, requests: 12 },
     { at: at(2000.2), code: "CHALLENGE_REQUIRED", runId: 5, searches: 1, requests: 0 }
@@ -26,6 +27,6 @@ test("challenge report splits by settings, challenges and idle gaps", () => {
   ]);
   assert.equal(segments[0].intervalMinutes, 20);
   assert.equal(segments[0].maxPages, 5);
-  assert.deepEqual(summarize(segments), [{ setting: "20 分 / 5 頁", segments: 2,
+  assert.deepEqual(summarize(segments), [{ setting: "20 分 / 5 頁 / 15 秒", segments: 2,
     challenges: 1, minutes: 65, pages: 120, minutesPerChallenge: 65, pagesPerChallenge: 120 }]);
 });

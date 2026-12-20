@@ -77,6 +77,7 @@ function buildSegments(runs, events) {
       intervalMinutes,
       intervalSource: segment.settings ? "SETTINGS" : "OBSERVED",
       maxPages: segment.settings?.maxPages ?? null,
+      queryDelaySeconds: segment.settings?.queryDelaySeconds ?? null,
       minutes: Math.round(minutes), runs: segment.runs.length, pages,
       pagesPerHour: minutes ? Math.round(pages / minutes * 60) : null,
       challengeSearches: segment.challenge?.searches ?? null,
@@ -90,7 +91,8 @@ function summarize(segments) {
   const groups = new Map();
   for (const segment of segments) {
     if (["CHALLENGE_AT_START", "RECHALLENGE"].includes(segment.reason)) continue;
-    const key = `${segment.intervalMinutes ?? "?"} 分 / ${segment.maxPages ?? "?"} 頁`;
+    const key = `${segment.intervalMinutes ?? "?"} 分 / ${segment.maxPages ?? "?"} 頁 / ${
+      segment.queryDelaySeconds ?? "?"} 秒`;
     const group = groups.get(key) ?? { setting: key, segments: 0, challenges: 0, minutes: 0, pages: 0 };
     group.segments += 1;
     group.challenges += segment.reason === "CHALLENGE" ? 1 : 0;
@@ -128,7 +130,7 @@ if (require.main === module) {
   console.log("各段紀錄（頁數只算已完成的關鍵字，被擋當下那個關鍵字不計）");
   console.table(segments.map((s) => ({ 開始: local(s.start), 結束原因: reasons[s.reason],
     間隔分: `${s.intervalMinutes ?? "?"}${s.intervalSource === "OBSERVED" ? "(推估)" : ""}`,
-    頁數上限: s.maxPages ?? "?", 持續分: s.minutes, 輪數: s.runs, 頁數: s.pages,
+    頁數上限: s.maxPages ?? "?", 查詢間隔秒: s.queryDelaySeconds ?? "?", 持續分: s.minutes, 輪數: s.runs, 頁數: s.pages,
     每小時頁數: s.pagesPerHour ?? "-" })));
   console.log("依設定彙總（被擋次數少於 3 次的結論不可靠）");
   console.table(summarize(segments).map((g) => ({ 設定: g.setting, 段數: g.segments,

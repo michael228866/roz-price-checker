@@ -31,12 +31,12 @@ async function challengeVisible(webContents) {
 
 async function scanKeywordPages(webContents, keyword, { isActive = () => true,
   wait = pause, targets = [], runId = 0, maxPages = 20,
-  onRequest = () => {}, onDiagnostic = () => {},
+  onRequest = () => {}, onDiagnostic = () => {}, pageDelayMs = () => 3000,
   captureSearch = captureShopResponse, captureLocation = captureShopLocation,
   enrichRows = enrichVisibleRows, rowsMatch = matchesVisible } = {}) {
   return collectPages(async (pageNumber) => {
     if (!isActive()) throw new Error("SCAN_CANCELLED");
-    if (pageNumber > 1) await wait(3000);
+    if (pageNumber > 1) await wait(pageDelayMs());
     if (!isActive()) throw new Error("SCAN_CANCELLED");
     if (await challengeVisible(webContents)) throw new Error("查詢頁要求圖形驗證，請由使用者完成。");
     if (!isActive()) throw new Error("SCAN_CANCELLED");

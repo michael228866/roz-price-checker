@@ -262,7 +262,8 @@ test("scanning waits out the cooldown after a challenge and stop cancels it", as
     globalThis.startLoopForTest = startScanLoop;
     globalThis.stopForTest = stopScanning;
     globalThis.pauseStatusForTest = pauseStatus;
-    globalThis.recordChallengeForTest = recordChallenge;`;
+    globalThis.recordChallengeForTest = recordChallenge;
+    globalThis.setCooldownForTest = (minutes) => { challengeCooldownMinutes = minutes; };`;
   const context = {
     require: (name) => name === "electron" ? {
       app: { requestSingleInstanceLock: () => true,
@@ -293,6 +294,13 @@ test("scanning waits out the cooldown after a challenge and stop cancels it", as
   await context.startLoopForTest(600000);
   assert.equal(timeouts.length, 1);
   assert.equal(intervals, 1);
+  context.stopForTest();
+  // A shorter user-set cooldown: 6 minutes after the challenge, 5 minutes is already over.
+  context.setCooldownForTest(5);
+  context.setChallengeForTest(Date.now() - 6 * 60000);
+  await context.startLoopForTest(600000);
+  assert.equal(timeouts.length, 1);
+  assert.equal(intervals, 2);
   fs.rmSync(directory, { recursive: true, force: true });
 });
 

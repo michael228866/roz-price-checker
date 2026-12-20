@@ -49,6 +49,14 @@
         <label for="max-pages">每個關鍵字最多</label>
         <div class="percent-input"><input id="max-pages" type="number" min="1" max="20" value="20"><span>頁</span></div>
       </div>
+      <div class="threshold-row">
+        <label for="query-delay">每次查詢間隔約</label>
+        <div class="percent-input"><input id="query-delay" type="number" min="3" max="60" value="15"><span>秒</span></div>
+      </div>
+      <div class="threshold-row">
+        <label for="challenge-cooldown">被擋後冷卻</label>
+        <div class="percent-input"><input id="challenge-cooldown" type="number" min="0" max="120" value="30"><span>分鐘</span></div>
+      </div>
       <label class="checkbox-row" for="include-catalog">
         <input id="include-catalog" type="checkbox">
         <span>加入商品索引（每輪最多合計查詢 20 個關鍵字）</span>

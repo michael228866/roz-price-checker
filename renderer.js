@@ -5,6 +5,8 @@ const includeCatalogInput = document.querySelector("#include-catalog");
 const intervalInput = document.querySelector("#interval");
 const maxPagesInput = document.querySelector("#max-pages");
 const excludeInput = document.querySelector("#exclude-keywords");
+const queryDelayInput = document.querySelector("#query-delay");
+const cooldownInput = document.querySelector("#challenge-cooldown");
 const startButton = document.querySelector("#start");
 const resumeButton = document.querySelector("#resume");
 const stopButton = document.querySelector("#stop");
@@ -51,6 +53,8 @@ includeCatalogInput.checked = localStorage.getItem("includeCatalog") === "true";
 intervalInput.value = localStorage.getItem("intervalMinutes") || "10";
 maxPagesInput.value = localStorage.getItem("maxPages") || "20";
 excludeInput.value = localStorage.getItem("excludedKeywords") ?? "服飾";
+queryDelayInput.value = localStorage.getItem("queryDelaySeconds") || "15";
+cooldownInput.value = localStorage.getItem("challengeCooldownMinutes") ?? "30";
 
 function showMarketStatus(status) {
   const coverage = status.coverage;
@@ -117,10 +121,14 @@ startButton.addEventListener("click", async () => {
   localStorage.setItem("intervalMinutes", String(intervalMinutes));
   localStorage.setItem("maxPages", String(maxPages));
   localStorage.setItem("excludedKeywords", excludeInput.value);
+  const queryDelaySeconds = Number(queryDelayInput.value);
+  localStorage.setItem("queryDelaySeconds", String(queryDelaySeconds));
+  const challengeCooldownMinutes = Number(cooldownInput.value);
+  localStorage.setItem("challengeCooldownMinutes", String(challengeCooldownMinutes));
   const excludedKeywords = excludeInput.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
   try {
     await window.shopAlert.startScanning({ keywords, ratio, includeHotKeywords, includeCatalog,
-      intervalMinutes, maxPages, excludedKeywords });
+      intervalMinutes, maxPages, excludedKeywords, queryDelaySeconds, challengeCooldownMinutes });
   } catch (error) {
     setStatus(error.message, "error");
   }
